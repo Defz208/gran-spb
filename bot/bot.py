@@ -170,6 +170,14 @@ class Bot:
             if r and r['status']=='failed':self.deliver(r['id'])
             else:self.api.send(uid,'Повторная отправка сейчас не требуется. Статус: /status')
             return
+        if state and 'index' in state:
+            index=state.get('index',-1);data=state.get('data',{})
+            expected={key for key,_ in FIELDS[:index]} if 0<=index<=len(FIELDS) else None
+            if expected is None or not expected.issubset(data):
+                name=' '.join(part for part in (m['from'].get('first_name'),m['from'].get('last_name')) if part).strip()
+                self.save(uid,{'index':0,'data':{'name':name or m['from'].get('username','Клиент')}})
+                self.api.send(uid,'Форма заявки обновилась. Давайте начнём коротко.')
+                self.prompt(uid,0);return
         if not state or 'index' not in state:
             self.api.send(uid,'Новая заявка: /start\nСтатус заявки: /status'+ ('\nДля бригады: /admin' if uid in self.admins else ''));return
         index=state['index']
