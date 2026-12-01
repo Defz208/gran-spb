@@ -277,4 +277,3 @@ serviceStage.addEventListener('click', event => {
 }, true);
 setActiveService(0);
 serviceSection.classList.add('services-ready');
-
