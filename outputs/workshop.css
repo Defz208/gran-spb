@@ -575,6 +575,20 @@
 @media (hover: none) {
   .service-arrow:hover, .contact-way:not(.is-pending):hover, .review-form button:hover { transform: none; }
 }
+/* Small directional motion on navigation and contact links. */
+@media (prefers-reduced-motion: no-preference) {
+  .header-links a:not(.header-contact) { transition: color .2s ease; }
+  .header-links .header-contact, .menu-contact, .view-projects, .contact-way, .review-compose summary {
+    transition: transform .24s cubic-bezier(.2,.8,.2,1), background-color .24s ease, color .24s ease, border-color .24s ease;
+  }
+  .header-links .header-contact:hover, .menu-contact:hover, .view-projects:hover, .contact-way:hover {
+    transform: translateY(-3px);
+  }
+  .header-links .header-contact:active, .menu-contact:active, .view-projects:active, .contact-way:active,
+  .review-compose summary:active { transform: translateY(0) scale(.98); }
+  .menu-contact span, .header-contact span, .contact-way-icon { display: inline-block; transition: transform .24s cubic-bezier(.2,.8,.2,1); }
+  .menu-contact:hover span, .header-contact:hover span, .contact-way:hover .contact-way-icon { transform: translate(3px,-3px); }
+}
 /* Process: scroll traces the route and reveals each step without moving the layout. */
 .workflow-steps::before, .workflow-steps::after { height: 2px; }
 .workflow-motion .workflow-marker {
