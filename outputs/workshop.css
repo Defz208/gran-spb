@@ -659,3 +659,15 @@
 .hero { padding-top: clamp(35px, 7vh, 72px); }
 .hero-photo { height: clamp(420px, 65vh, 740px); }
 .hero-photo img { object-position: center 64%; }
+
+
+/* Keep the expanded hero crop on desktop while preserving the mobile image height. */
+@media (min-width: 621px) {
+  .hero { padding-top: clamp(35px, 7vh, 72px); }
+  .hero-photo { height: clamp(460px, 42vw, 700px); }
+  .hero-photo img { object-position: center 64%; }
+}
+@media (max-width: 620px) {
+  .hero-photo { height: 52svh; min-height: 260px; max-height: 430px; }
+  .hero-photo img { object-position: 55% center; }
+}
