@@ -613,3 +613,7 @@
 .faq-more:hover .faq-more-arrow { transform:translate(2px,-2px); background:#f5f5f2; color:#141414; }
 @media(max-width:620px) { .faq-section { padding-block:64px; } .faq-heading { text-align:left; margin-bottom:34px; } .faq-heading h2 { font-size:clamp(38px,10vw,50px); } .faq-accordion summary { min-height:76px; font-size:21px; gap:12px; } .faq-accordion details p { padding-right:20px; font-size:15px; } .faq-more { flex-wrap:wrap; gap:4px 12px; font-size:14px; } .faq-more > span:first-child { flex-basis:100%; } .faq-more-arrow { width:36px; height:36px; } }
 @media(prefers-reduced-motion:no-preference) { .faq-accordion details[open] p { animation:faq-answer-in .35s ease-out both; } @keyframes faq-answer-in { from { opacity:0; transform:translateY(-5px); } to { opacity:1; transform:none; } } }
+
+/* A clean transition from the lead image into the project section. */
+.hero { padding-bottom:clamp(28px,4vw,48px); }
+@media(max-width:620px) { .hero { padding-bottom:28px; } }
