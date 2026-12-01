@@ -653,3 +653,9 @@
  .contact-hint { font-size: 13px; }
 }
 @media (prefers-reduced-motion: reduce) { .contact-way { transition: none; } }
+
+
+/* Hero framing: lift the title slightly and show more of the lower part of the room. */
+.hero { padding-top: clamp(35px, 7vh, 72px); }
+.hero-photo { height: clamp(420px, 65vh, 740px); }
+.hero-photo img { object-position: center 64%; }
