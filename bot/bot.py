@@ -47,19 +47,41 @@ class Bot:
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value INTEGER);
         CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,uid INTEGER NOT NULL,data TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'sending',group_message INTEGER,customer_message INTEGER,answer TEXT,dirty INTEGER NOT NULL DEFAULT 1,created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS reply_prompts(admin INTEGER,prompt INTEGER,request INTEGER,PRIMARY KEY(admin,prompt));
+        CREATE TABLE IF NOT EXISTS chat_messages(uid INTEGER NOT NULL,message INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(uid,message));
         ''')
     def get(self, uid):
         row=self.db.execute('SELECT data FROM sessions WHERE id=?',(uid,)).fetchone()
         return json.loads(row['data']) if row else None
     def save(self, uid, state):
         self.db.execute('INSERT OR REPLACE INTO sessions VALUES (?,?)',(uid,json.dumps(state,ensure_ascii=False)));self.db.commit()
+    def remember_message(self,uid,message):
+        self.db.execute('INSERT OR IGNORE INTO chat_messages VALUES (?,?,?)',(uid,message,int(time.time())));self.db.commit()
+    def send_chat(self,uid,text,**extra):
+        message=self.api.send(uid,text,**extra)
+        self.remember_message(uid,message['message_id'])
+        return message
+    def clear_chat(self,uid):
+        rows=self.db.execute('SELECT message FROM chat_messages WHERE uid=? ORDER BY message',(uid,)).fetchall()
+        for row in rows:
+            message=row['message']
+            try:self.api.call('deleteMessage',chat_id=uid,message_id=message)
+            except APIError as error:
+                # Retry temporary failures next time; remove permanently undeletable entries.
+                if error.code==0 or error.code==429 or error.code>=500:continue
+            self.db.execute('DELETE FROM chat_messages WHERE uid=? AND message=?',(uid,message));self.db.commit()
+    def home_keyboard(self,uid):
+        row=[{'text':'Оформить заказ'}]
+        if uid in self.admins:row.append({'text':'Открыть заявки'})
+        return {'keyboard':[row],'resize_keyboard':True,'is_persistent':True}
+    def home(self,uid,text='Выберите действие.'):
+        return self.send_chat(uid,'ГРАНЬ · Отделка квартир\n'+text,reply_markup=self.home_keyboard(uid))
     def request(self, rid): return self.db.execute('SELECT * FROM requests WHERE id=?',(rid,)).fetchone()
     def change(self,rid,**values):
         self.db.execute('UPDATE requests SET '+','.join(k+'=?' for k in values)+' WHERE id=?',(*values.values(),rid));self.db.commit()
     def summary(self,data): return '\n'.join(label+': '+data[key] for key,label in LABELS)
     def prompt(self,uid,index):
         keyboard={'keyboard':[[{'text':'Поделиться телефоном','request_contact':True}]],'resize_keyboard':True,'one_time_keyboard':True} if index==1 else {'remove_keyboard':True}
-        self.api.send(uid,FIELDS[index][1]+'\n\nОтменить: /cancel',reply_markup=keyboard)
+        self.send_chat(uid,FIELDS[index][1]+'\n\nОтменить: /cancel',reply_markup=keyboard)
     def customer_text(self,r, delivered=False):
         status='answered' if delivered else r['status']
         sent=status in ('sent','read','answer_pending','answered')
@@ -82,7 +104,7 @@ class Bot:
             if r['customer_message']:
                 self.api.edit(r['uid'],r['customer_message'],text)
             else:
-                msg=self.api.send(r['uid'],text,reply_markup={'remove_keyboard':True})
+                msg=self.send_chat(r['uid'],text,reply_markup={'remove_keyboard':True})
                 self.change(rid,customer_message=msg['message_id'])
             self.change(rid,dirty=0,**({'status':'answered'} if delivered else {}))
         except APIError: pass
@@ -102,7 +124,8 @@ class Bot:
         rows=self.db.execute('SELECT id,status,data FROM requests ORDER BY id DESC LIMIT 15').fetchall()
         names={'sent':'новая','read':'прочитана','answer_pending':'доставляем ответ','answered':'ответ доставлен','failed':'не доставлена','uncertain':'доставка не подтверждена','sending':'отправляется'}
         buttons=[[{'text':f'№{r["id"]} · {json.loads(r["data"])["name"][:25]} · {names[r["status"]]}','callback_data':f'view:{r["id"]}'}] for r in rows]
-        self.api.send(uid,'Заявки · ГРАНЬ\nВыберите заявку.' if rows else 'Заявок пока нет.',reply_markup={'inline_keyboard':buttons})
+        if rows:self.send_chat(uid,'Заявки · ГРАНЬ\nВыберите заявку.',reply_markup={'inline_keyboard':buttons})
+        else:self.send_chat(uid,'Заявок пока нет.',reply_markup=self.home_keyboard(uid))
     def staff_card(self,uid,rid):
         r=self.request(rid)
         if not r: return
@@ -112,7 +135,7 @@ class Bot:
         status={'sent':'Отправлена','read':'Прочитана','answer_pending':'Ответ ожидает доставки','answered':'Ответ доставлен','uncertain':'Доставка не подтверждена','failed':'Не доставлена','sending':'Отправляется'}[r['status']]
         text=f'Заявка №{rid}\nСтатус: {status}\n\n'+self.summary(json.loads(r['data']))
         if r['answer']: text+='\n\nОтвет:\n'+r['answer']
-        self.api.send(uid,text,reply_markup={'inline_keyboard':keys})
+        self.send_chat(uid,text,reply_markup={'inline_keyboard':keys})
     def callback(self,q):
         uid=q['from']['id'];msg=q.get('message',{})
         if uid not in self.admins or msg.get('chat',{}).get('type')!='private' or msg['chat']['id']!=uid:
@@ -129,12 +152,12 @@ class Bot:
             self.staff_card(uid,rid)
         elif action=='reply' and r['status'] in ('sent','read'):
             self.change(rid,status='read',dirty=1);self.sync(rid)
-            prompt=self.api.send(uid,f'Ответ клиенту по заявке №{rid}.\nОтветьте на это сообщение текстом (до 2000 символов). Перед отправкой покажу подтверждение.',reply_markup={'force_reply':True,'selective':True})
+            prompt=self.send_chat(uid,f'Ответ клиенту по заявке №{rid}.\nОтветьте на это сообщение текстом (до 2000 символов). Перед отправкой покажу подтверждение.',reply_markup={'force_reply':True,'selective':True})
             self.db.execute('INSERT OR REPLACE INTO reply_prompts VALUES (?,?,?)',(uid,prompt['message_id'],rid));self.db.commit()
         elif action=='send':
             draft=self.get(uid)
             if not draft or draft.get('reply_request')!=rid: return
-            if r['status'] not in ('sent','read'):self.api.send(uid,'Ответ уже отправлен или ожидает доставки.');return
+            if r['status'] not in ('sent','read'):self.send_chat(uid,'Ответ уже отправлен или ожидает доставки.');return
             self.change(rid,answer=draft['reply_text'],status='answer_pending',dirty=1)
             self.save(uid,{'staff':True});self.sync(rid)
             self.staff_card(uid,rid)
@@ -143,32 +166,42 @@ class Bot:
         m=update.get('message')
         if not m or m.get('chat',{}).get('type')!='private':return
         uid=m['from']['id'];text=m.get('text','').strip();command=text.split(' ')[0].split('@')[0]
-        if uid in self.admins and command=='/admin':self.inbox(uid);return
+        self.remember_message(uid,m['message_id'])
+        if command=='/start':
+            self.clear_chat(uid);self.save(uid,{'menu':True})
+            self.home(uid,'Оформить заказ или открыть заявки.' if uid in self.admins else 'Чтобы оставить заявку, нажмите кнопку ниже.')
+            return
+        if command=='/admin' or text=='Открыть заявки':
+            if uid in self.admins:
+                self.clear_chat(uid);self.save(uid,{'menu':True});self.inbox(uid)
+            else:self.send_chat(uid,'Заявки доступны только сотрудникам бригады.')
+            return
+        if text=='Оформить заказ':
+            self.clear_chat(uid)
+            name=' '.join(part for part in (m['from'].get('first_name'),m['from'].get('last_name')) if part).strip()
+            self.save(uid,{'index':0,'data':{'name':name or m['from'].get('username','Клиент')}})
+            self.prompt(uid,0);return
         if uid in self.admins and m.get('reply_to_message'):
             row=self.db.execute('SELECT request FROM reply_prompts WHERE admin=? AND prompt=?',(uid,m['reply_to_message']['message_id'])).fetchone()
             if row:
-                if not 1<=len(text)<=2000:self.api.send(uid,'Нужен текст от 1 до 2000 символов.');return
+                if not 1<=len(text)<=2000:self.send_chat(uid,'Нужен текст от 1 до 2000 символов.');return
                 self.save(uid,{'reply_request':row['request'],'reply_text':text})
-                self.api.send(uid,f'Отправить клиенту по заявке №{row["request"]}?\n\n'+text,reply_markup={'inline_keyboard':[[{'text':'Отправить ответ','callback_data':f'send:{row["request"]}'}]]});return
+                self.send_chat(uid,f'Отправить клиенту по заявке №{row["request"]}?\n\n'+text,reply_markup={'inline_keyboard':[[{'text':'Отправить ответ','callback_data':f'send:{row["request"]}'}]]});return
         if command=='/cancel':
+            self.clear_chat(uid)
             self.db.execute('DELETE FROM sessions WHERE id=?',(uid,));self.db.commit()
-            self.api.send(uid,'Черновик удалён. Отправленные заявки остаются в истории. Новая заявка: /start',reply_markup={'remove_keyboard':True});return
+            self.save(uid,{'menu':True});self.home(uid,'Черновик отменён. Выберите действие.')
+            return
         if command=='/status':
             r=self.db.execute('SELECT * FROM requests WHERE uid=? ORDER BY id DESC LIMIT 1',(uid,)).fetchone()
-            if r:
-                self.sync(r['id']);self.api.send(uid,self.customer_text(self.request(r['id'])))
-            else:self.api.send(uid,'У вас пока нет заявок. Начать: /start')
+            if r:self.sync(r['id']);self.send_chat(uid,self.customer_text(self.request(r['id'])))
+            else:self.send_chat(uid,'У вас пока нет заявок.',reply_markup=self.home_keyboard(uid))
             return
-        if command=='/start':
-            if uid in self.admins:self.api.send(uid,'Управление заявками: /admin. Ниже можно оставить заявку как клиент.')
-            name=' '.join(part for part in (m['from'].get('first_name'),m['from'].get('last_name')) if part).strip()
-            self.save(uid,{'index':0,'data':{'name':name or m['from'].get('username','Клиент')}})
-            self.api.send(uid,'ГРАНЬ · Заявка на отделку\nВсего два коротких шага.');self.prompt(uid,0);return
         state=self.get(uid)
         if command=='/retry':
             r=self.db.execute("SELECT * FROM requests WHERE uid=? ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
             if r and r['status']=='failed':self.deliver(r['id'])
-            else:self.api.send(uid,'Повторная отправка сейчас не требуется. Статус: /status')
+            else:self.send_chat(uid,'Повторная отправка сейчас не требуется. Статус: /status')
             return
         if state and 'index' in state:
             index=state.get('index',-1);data=state.get('data',{})
@@ -176,13 +209,14 @@ class Bot:
             if expected is None or not expected.issubset(data):
                 name=' '.join(part for part in (m['from'].get('first_name'),m['from'].get('last_name')) if part).strip()
                 self.save(uid,{'index':0,'data':{'name':name or m['from'].get('username','Клиент')}})
-                self.api.send(uid,'Форма заявки обновилась. Давайте начнём коротко.')
+                self.send_chat(uid,'Форма заявки обновилась. Давайте начнём коротко.')
                 self.prompt(uid,0);return
         if not state or 'index' not in state:
-            self.api.send(uid,'Новая заявка: /start\nСтатус заявки: /status'+ ('\nДля бригады: /admin' if uid in self.admins else ''));return
+            if state and state.get('menu'):self.home(uid,'Выберите действие.');return
+            self.send_chat(uid,'Нажмите /start, чтобы открыть меню, или /status, чтобы проверить заявку.',reply_markup=self.home_keyboard(uid));return
         index=state['index']
         if index==len(FIELDS):
-            if text!='Отправить заявку':self.api.send(uid,'Нажмите «Отправить заявку» или /cancel.');return
+            if text!='Отправить заявку':self.send_chat(uid,'Нажмите «Отправить заявку» или /cancel.');return
             with self.db:
                 row=self.db.execute('INSERT INTO requests(uid,data,created) VALUES (?,?,?)',(uid,json.dumps(state['data'],ensure_ascii=False),int(time.time())))
                 rid=row.lastrowid
@@ -190,17 +224,14 @@ class Bot:
             self.deliver(rid);return
         key=FIELDS[index][0]
         if key=='phone' and m.get('contact'):
-            if m['contact'].get('user_id')!=uid:self.api.send(uid,'Поделитесь своим номером или введите его текстом.');return
+            if m['contact'].get('user_id')!=uid:self.send_chat(uid,'Поделитесь своим номером или введите его текстом.');return
             text=m['contact']['phone_number']
         valid=2<=len(text)<=(1000 if key=='description' else 100)
         if key=='phone':valid=bool(re.fullmatch(r'\+?[\d\s()\-]{10,25}',text)) and 10<=len(re.sub(r'\D','',text))<=15
-        if key=='area':
-            try: area=float(text.replace(',','.'));valid=math.isfinite(area) and 0<area<=10000 and len(text)<10
-            except ValueError:valid=False
-        if not valid:self.api.send(uid,'Проверьте ответ: '+FIELDS[index][1]);return
+        if not valid:self.send_chat(uid,'Проверьте ответ: '+FIELDS[index][1]);return
         state['data'][key]=text;state['index']+=1;self.save(uid,state)
         if state['index']==len(FIELDS):
-            self.api.send(uid,'Проверьте заявку:\n\n'+self.summary(state['data'])+'\n\nПосле подтверждения заявку увидит только бригада в закрытой группе. Изменить: /start. Отменить: /cancel.',reply_markup={'keyboard':[[{'text':'Отправить заявку'}]],'resize_keyboard':True})
+            self.send_chat(uid,'Проверьте заявку:\n\n'+self.summary(state['data'])+'\n\nПосле подтверждения заявку увидит только бригада в закрытой группе. Изменить: /start. Отменить: /cancel.',reply_markup={'keyboard':[[{'text':'Отправить заявку'}]],'resize_keyboard':True})
         else:self.prompt(uid,state['index'])
     def run(self):
         # An interrupted send may have reached Telegram. Do not create a duplicate.
